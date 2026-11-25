@@ -29,6 +29,57 @@ Status classifier + JSON parser + response-schema validator
 HealthSuccess / AnswerSuccess / ClientFailure
 ```
 
+### Client-server sequence
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant CLI
+    participant Client as APIClient
+    participant API as Stage 1 API
+
+    User->>CLI: Enter a question or request health
+    CLI->>Client: ask(question) or health()
+    alt Ask with invalid question
+        Client-->>CLI: ClientFailure(VALIDATION_ERROR)
+    else Health check
+        Client->>API: GET /health
+        API-->>Client: 200 {"status":"ok"}
+        Client->>Client: Validate status
+        Client-->>CLI: HealthSuccess or ClientFailure
+    else Valid question
+        Client->>Client: Trim and validate question
+        Client->>API: POST /ask {"question":"..."}
+        API-->>Client: HTTP status and JSON response
+        Client->>Client: Classify status; parse and validate JSON
+        Client-->>CLI: AnswerSuccess or ClientFailure
+    end
+    CLI-->>User: Display success or concise failure
+```
+
+### Proposed HTTP interfaces
+
+The base URL defaults to `http://127.0.0.1:8000`. Health checks use `GET
+/health` with no request body; a valid response is HTTP 200 with a JSON object
+containing a non-blank `"status": "ok"`.
+
+Question answering uses `POST /ask` with a JSON object containing one
+`"question"` string. The client trims outer whitespace and accepts 1-500
+characters. A valid HTTP 200 response is a JSON object with non-blank string
+fields `"answer"` and `"source"`. Example:
+
+```json
+{"question": "What is an API?"}
+```
+
+```json
+{"answer": "An API allows different software applications to communicate.", "source": "mock"}
+```
+
+Non-200 responses, invalid JSON, and invalid response shapes become
+`ClientFailure` results; the client does not expose an error response body as
+an answer.
+
 The CLI owns presentation only. `validation.py` owns question rules.
 `config.py` owns environment configuration. `api_client.py` owns HTTP
 transport, status classification, JSON parsing, and response validation.
@@ -54,22 +105,22 @@ otherwise it prints a short `ClientFailure` message. This keeps success and
 failure structurally distinct and prevents malformed or unavailable responses
 from appearing as answers.
 
-## Independent decisions
+## Three technical decisions
 
-### HTTPX or basic requests
+### 1. HTTPX or basic requests
 
 HTTPX is used because it provides a reusable client, configuration timeout,
 and injectable transport. A supplied HTTPX client is externally owned. A
 transport supplied alone creates an internally owned client. A client created
 by `APIClient` is closed by `close()` or the context manager.
 
-### Valid answer
+### 2. What counts as a valid answer
 
 A usable answer is a non-empty, non-blank string. The source must also be a
 non-empty, non-blank string. The response must be a JSON object. HTTP 200 alone
 is not enough. Extra fields are ignored.
 
-### Failure model
+### 3. Failure model, retries, and safe logging
 
 Success and failure are separate dataclasses. Categories distinguish local
 validation, configuration, network, timeout, HTTP, authentication, rate-limit,
@@ -105,7 +156,12 @@ or may have completed remotely when a timeout occurs. Retry-After is advisory
 metadata only. A future provider could add a controlled health retry, but only
 as a GET and at most once.
 
-## One unresolved question
+Logs contain operation, category, elapsed duration, and request ID. Complete
+questions, generated answer text, credentials, environment values, and response
+bodies are excluded. Request IDs allow troubleshooting without exposing user
+or model content.
+
+## One unresolved technical question
 
 Can `Retry-After` for a future provider use a date more often than seconds?
 This implementation records unparseable date values and omits a sleep, leaving
