@@ -1,3 +1,4 @@
+import math
 import os
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -22,8 +23,16 @@ def validate_base_url(value):
         raise ConfigurationError("API base URL is missing.")
 
     candidate = value.strip().rstrip("/")
-    parsed = urlparse(candidate)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    try:
+        parsed = urlparse(candidate)
+        hostname = parsed.hostname
+        parsed.port
+    except ValueError:
+        raise ConfigurationError(
+            "API base URL must be a valid HTTP or HTTPS URL."
+        ) from None
+
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not hostname:
         raise ConfigurationError("API base URL must be a valid HTTP or HTTPS URL.")
     if parsed.username is not None or parsed.password is not None:
         raise ConfigurationError("API base URL must not contain credentials.")
@@ -37,7 +46,7 @@ def validate_timeout(value):
         timeout = float(value)
     except (TypeError, ValueError):
         raise ConfigurationError("API timeout must be a positive number.")
-    if timeout <= 0:
+    if not math.isfinite(timeout) or timeout <= 0:
         raise ConfigurationError("API timeout must be a positive number.")
     return timeout
 

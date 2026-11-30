@@ -1,4 +1,5 @@
 import json
+import math
 import time
 import uuid
 from dataclasses import dataclass
@@ -60,6 +61,7 @@ class APIClient:
 
         self._client_was_injected = client is not None
         self._owns_client = not self._client_was_injected
+        self._closed = False
 
         try:
             self.base_url = validate_base_url(base_url)
@@ -91,6 +93,7 @@ class APIClient:
         self.close()
 
     def close(self):
+        self._closed = True
         if self._owns_client and self._http is not None:
             self._http.close()
             self._http = None
@@ -143,13 +146,24 @@ class APIClient:
             )
         return None
 
+    def _closed_failure(self, operation, request_id, start):
+        if not self._closed:
+            return None
+        return self._failure(
+            operation,
+            request_id,
+            start,
+            "CLIENT_CLOSED",
+            "The API client is closed.",
+        )
+
     def _parse_retry_after(self, response):
         value = response.headers.get("Retry-After")
         if value is None:
             return None
         try:
             seconds = float(value.strip())
-            if seconds < 0:
+            if not math.isfinite(seconds) or seconds < 0:
                 return None
             return seconds
         except (TypeError, ValueError):
@@ -259,6 +273,10 @@ class APIClient:
         request_id = self._request_id()
         start = time.monotonic()
 
+        closed_failure = self._closed_failure(operation, request_id, start)
+        if closed_failure is not None:
+            return closed_failure
+
         config_failure = self._validate_configuration(operation, request_id, start)
         if config_failure is not None:
             return config_failure
@@ -347,6 +365,10 @@ class APIClient:
         operation = "ask"
         request_id = self._request_id()
         start = time.monotonic()
+
+        closed_failure = self._closed_failure(operation, request_id, start)
+        if closed_failure is not None:
+            return closed_failure
 
         try:
             trimmed_question = validate_question(question)

@@ -29,7 +29,7 @@ $env:API_TIMEOUT_SECONDS="5"
 ```
 
 The default base URL is exactly `http://127.0.0.1:8000`. The timeout defaults
-to 5 seconds and must be a positive number. No credentials are required.
+to 5 seconds and must be a finite positive number. No credentials are required.
 
 ## Start the local server
 

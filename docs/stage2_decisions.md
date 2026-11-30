@@ -59,8 +59,9 @@ sequenceDiagram
 
 ### Proposed HTTP interfaces
 
-The base URL defaults to `http://127.0.0.1:8000`. Health checks use `GET
-/health` with no request body; a valid response is HTTP 200 with a JSON object
+The base URL defaults to `http://127.0.0.1:8000` and must have a valid HTTP or
+HTTPS host and port. The timeout must be finite and positive. Health checks use
+`GET /health` with no request body; a valid response is HTTP 200 with a JSON object
 containing a non-blank `"status": "ok"`.
 
 Question answering uses `POST /ask` with a JSON object containing one
@@ -112,7 +113,10 @@ from appearing as answers.
 HTTPX is used because it provides a reusable client, configuration timeout,
 and injectable transport. A supplied HTTPX client is externally owned. A
 transport supplied alone creates an internally owned client. A client created
-by `APIClient` is closed by `close()` or the context manager.
+by `APIClient` is closed by `close()` or the context manager. After `close()`,
+`health()` and `ask()` return `ClientFailure` with category `CLIENT_CLOSED`;
+an injected HTTPX client remains externally owned and is not closed by
+`APIClient`.
 
 ### 2. What counts as a valid answer
 
@@ -153,8 +157,9 @@ model content.
 
 POST `/ask` is never retried automatically because an AI request may cost money
 or may have completed remotely when a timeout occurs. Retry-After is advisory
-metadata only. A future provider could add a controlled health retry, but only
-as a GET and at most once.
+metadata only and is recorded only when it is a finite, non-negative number. A
+future provider could add a controlled health retry, but only as a GET and at
+most once.
 
 Logs contain operation, category, elapsed duration, and request ID. Complete
 questions, generated answer text, credentials, environment values, and response

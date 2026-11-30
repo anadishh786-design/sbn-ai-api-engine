@@ -1,15 +1,20 @@
+import io
 import logging
+import os
 import sys
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_DIR))
 
-from api_client import AnswerSuccess, APIClient, HealthSuccess
+from api_client import AnswerSuccess, APIClient, ClientFailure, HealthSuccess
 from config import ConfigurationError, load_config
+import main
 from validation import ValidationError, validate_question
 
 
@@ -45,7 +50,7 @@ class TestInputAndConfiguration(unittest.TestCase):
             validate_question("x" * 501)
 
     def test_invalid_timeout_values_are_rejected(self):
-        for value in ("", "zero", "0", "-1"):
+        for value in ("", "zero", "0", "-1", "nan", "inf"):
             with self.subTest(value=value):
                 with self.assertRaises(ConfigurationError):
                     load_config(
@@ -56,7 +61,14 @@ class TestInputAndConfiguration(unittest.TestCase):
                     )
 
     def test_missing_and_invalid_base_urls_are_rejected(self):
-        invalid_values = ("", "localhost:8000", "ftp://example.com", "http://")
+        invalid_values = (
+            "",
+            "localhost:8000",
+            "ftp://example.com",
+            "http://",
+            "http://localhost:abc",
+            "http://[::1",
+        )
         for value in invalid_values:
             with self.subTest(value=value):
                 with self.assertRaises(ConfigurationError):
@@ -66,6 +78,29 @@ class TestInputAndConfiguration(unittest.TestCase):
                             "API_TIMEOUT_SECONDS": "5",
                         }
                     )
+
+    def test_invalid_url_configuration_is_a_client_failure(self):
+        for value in ("http://localhost:abc", "http://[::1"):
+            with self.subTest(value=value):
+                client = APIClient(base_url=value, timeout_seconds=1)
+                try:
+                    result = client.health()
+                finally:
+                    client.close()
+                self.assertIsInstance(result, ClientFailure)
+                self.assertEqual(result.category, "CONFIGURATION_ERROR")
+
+    def test_cli_reports_malformed_urls_as_configuration_errors(self):
+        for value in ("http://localhost:abc", "http://[::1"):
+            with self.subTest(value=value):
+                output = io.StringIO()
+                with patch.dict(
+                    os.environ,
+                    {"API_BASE_URL": value, "API_TIMEOUT_SECONDS": "5"},
+                ), redirect_stdout(output):
+                    exit_code = main.run()
+                self.assertEqual(exit_code, 1)
+                self.assertIn("Error [CONFIGURATION_ERROR]:", output.getvalue())
 
 
 class TestRequestsAndSuccess(unittest.TestCase):
@@ -194,6 +229,19 @@ class TestHTTPAndNetworkFailures(unittest.TestCase):
         self.assertTrue(result.retryable)
         self.assertIsNone(result.retry_after_seconds)
 
+    def test_non_finite_retry_after_values_are_ignored(self):
+        for value in ("nan", "inf"):
+            with self.subTest(value=value):
+                with mock_client(
+                    lambda request, value=value: httpx.Response(
+                        429,
+                        headers={"Retry-After": value},
+                    )
+                ) as client:
+                    result = client.ask("Question")
+                self.assertEqual(result.category, "RATE_LIMIT")
+                self.assertIsNone(result.retry_after_seconds)
+
     def test_connect_failure_is_network_error(self):
         def handler(request):
             raise httpx.ConnectError("DNS failure")
@@ -292,6 +340,20 @@ class TestMalformedResponses(unittest.TestCase):
 
 
 class TestSafetyAndMetadata(unittest.TestCase):
+    def test_methods_after_close_return_client_closed_failure(self):
+        client = mock_client(
+            lambda request: httpx.Response(200, json={"status": "ok"})
+        )
+        client.close()
+
+        health = client.health()
+        answer = client.ask("Question")
+
+        self.assertIsInstance(health, ClientFailure)
+        self.assertEqual(health.category, "CLIENT_CLOSED")
+        self.assertIsInstance(answer, ClientFailure)
+        self.assertEqual(answer.category, "CLIENT_CLOSED")
+
     def test_error_never_contains_secret_or_answer(self):
         secret = "sk-test-never-log"
 
